@@ -12,6 +12,7 @@ from remote_mcp_server.simdorei_mcp.device_credentials import (
     MAX_DEVICE_CREDENTIALS_JSON_BYTES,
     DeviceCredentialRegistry,
 )
+from remote_mcp_server.simdorei_mcp.workspace_policy import WorkspaceAccess
 from simdorei_mcp_common.request_deadlines import (
     GATEWAY_REQUEST_TIMEOUT_SECONDS,
 )
@@ -28,6 +29,7 @@ class GatewaySettings(BaseSettings):
         extra="ignore",
     )
 
+    workspace_access: WorkspaceAccess | None = None
     device_credentials: DeviceCredentialRegistry
     public_base_url: HttpUrl
     owner_token: SecretStr = Field(min_length=24)

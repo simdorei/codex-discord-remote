@@ -18,6 +18,7 @@ from remote_mcp_server.simdorei_mcp.broker_errors import (
     BridgeTimeoutError,
     BridgeUnavailableError,
     BrokerError,
+    SessionProjectConflictError,
 )
 from remote_mcp_server.simdorei_mcp.broker_idempotency import (
     command_fingerprint,
@@ -38,6 +39,11 @@ from remote_mcp_server.simdorei_mcp.broker_registration import (
 from remote_mcp_server.simdorei_mcp.broker_requests import BrokerRequestsMixin
 from remote_mcp_server.simdorei_mcp.broker_results import require_project_session_result
 from remote_mcp_server.simdorei_mcp.broker_routes import BrokerRouteRegistry
+from remote_mcp_server.simdorei_mcp.workspace_leases import (
+    WorkLease,
+    WorkLeaseError,
+    WorkLeases,
+)
 from simdorei_mcp_common.device_messages import (
     DeviceListOutput,
     DeviceSelectionOutput,
@@ -79,6 +85,7 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
         self._now = now
         self._lock = anyio.Lock()
         self._selection_lock = anyio.Lock()
+        self._workspaces = WorkLeases()
         self._devices: dict[DeviceId, BridgeSender] = {}
         self._projects: dict[str, PendingProject] = {}
         self._sessions: dict[str, SessionRoute] = {}
@@ -92,6 +99,7 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
             self._sessions,
             self._thread_sessions,
             self._pending,
+            self._workspaces.discard,
         )
 
     @property
@@ -411,6 +419,41 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
         subject: str,
         project_scope: str,
     ) -> ProjectSelectionOutput:
+        return await self._select_project(session, subject, project_scope)
+
+    async def open_workspace(
+        self, principal: str, conversation: str, device_id: DeviceId, project_scope: str
+    ) -> ProjectSelectionOutput:
+        return await self._select_project(
+            "", principal, project_scope, workspace=(device_id, conversation)
+        )
+
+    async def require_workspace(self, principal: str, conversation: str) -> WorkLease:
+        async with self._selection_lock, self._lock:
+            self._prune_expired_locked(self._now())
+            lease = self._workspaces.current(principal, conversation)
+            route = self._sessions.get(lease.handle)
+            if route is None or not route.workspace or route.subject != principal:
+                raise WorkLeaseError("Workspace selection is unavailable.")
+            return lease
+
+    async def close_workspace(self, principal: str, conversation: str) -> None:
+        async with self._selection_lock, self._lock:
+            self._prune_expired_locked(self._now())
+            lease = self._workspaces.current(principal, conversation)
+            route = self._sessions.get(lease.handle)
+            if route is None or not route.workspace or route.subject != principal:
+                raise WorkLeaseError("Workspace selection is unavailable.")
+            self._routes.remove(route)
+
+    async def _select_project(
+        self,
+        session: str,
+        subject: str,
+        project_scope: str,
+        *,
+        workspace: tuple[DeviceId, str] | None = None,
+    ) -> ProjectSelectionOutput:
         async with self._selection_lock:
             async with self._lock:
                 now = self._now()
@@ -419,6 +462,35 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                 if pending is None or pending.value.expires_at <= now:
                     raise BindingCodeError("project scope is unavailable or expired")
                 generation_key = (pending.device_id, pending.value.thread_id)
+                if workspace is not None and (
+                    pending.device_id != workspace[0]
+                    or pending.value.thread_id == DEVICE_CONTROL_THREAD_ID
+                ):
+                    raise BindingCodeError("Approved project is unavailable.")
+                sender = self._devices.get(pending.device_id)
+                if sender is None:
+                    raise BridgeUnavailableError("local bridge is disconnected")
+                previous_id = self._thread_sessions.get(generation_key)
+                previous = self._sessions.get(previous_id) if previous_id is not None else None
+                if workspace is not None and generation_key in self._dormant_routes:
+                    raise SessionProjectConflictError("Project is busy.")
+                if previous is not None and (workspace is not None or previous.workspace):
+                    if workspace is not None and previous.workspace:
+                        try:
+                            lease = self._workspaces.require(previous.session, subject, workspace[1])
+                        except WorkLeaseError:
+                            raise SessionProjectConflictError("Project is busy.") from None
+                        if lease.device_id == pending.device_id and lease.project_scope == project_scope:
+                            return ProjectSelectionOutput(
+                                project_name=pending.value.project_name,
+                                thread_id=previous.thread_id,
+                                expires_at=previous.expires_at,
+                            )
+                    raise SessionProjectConflictError("Project is busy.")
+                if workspace is not None:
+                    session = self._workspaces.acquire(
+                        subject, workspace[1], pending.device_id, project_scope
+                    ).handle
                 computer_session_generation = (
                     self._computer_session_generations.get(generation_key, 0) + 1
                 )
@@ -434,11 +506,9 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                     computer_session_id=uuid4().hex,
                     computer_session_generation=computer_session_generation,
                     lease=RenewableExpiry(pending.value.expires_at),
+                    workspace=workspace is not None,
                 )
                 self._routes.require_compatible(route, now=now)
-                sender = self._devices.get(route.device_id)
-                if sender is None:
-                    raise BridgeUnavailableError("local bridge is disconnected")
                 self._routes.replace(route)
             activated = False
             try:
@@ -567,7 +637,7 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                 ),
                 None,
             )
-            if project is not None and route.expires_at > now:
+            if not route.workspace and project is not None and route.expires_at > now:
                 self._dormant_routes[(device_id, route.thread_id)] = (
                     DormantSessionRoute(
                         route=route,
@@ -579,14 +649,8 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                         ),
                     )
                 )
-            del self._sessions[route.session]
-            self._routes.cancel(
-                route,
-                BridgeUnavailableError("selected local bridge is disconnected"),
-            )
-            _ = self._thread_sessions.pop(
-                (route.device_id, route.thread_id),
-                None,
+            self._routes.remove(
+                route, failure=BridgeUnavailableError("selected local bridge is disconnected")
             )
         for scope in stale_projects:
             del self._projects[scope]
@@ -601,7 +665,8 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
         for scope in expired_scopes:
             del self._projects[scope]
         expired_routes = tuple(
-            route for route in self._sessions.values() if route.expires_at <= now
+            route for route in self._sessions.values()
+            if route.expires_at <= now or (route.workspace and not self._workspaces.live(route.session))
         )
         for route in expired_routes:
             self._routes.remove(

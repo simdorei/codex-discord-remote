@@ -34,6 +34,8 @@ from remote_mcp_server.simdorei_mcp.oauth_scopes import (
 )
 from remote_mcp_server.simdorei_mcp.oauth_store import OAuthStore
 from remote_mcp_server.simdorei_mcp.settings import GatewaySettings
+from remote_mcp_server.simdorei_mcp.workspace_policy import WorkspaceMCP
+from remote_mcp_server.simdorei_mcp.workspace_tools import register_workspace_tools
 from remote_mcp_server.simdorei_mcp.tools import (
     register_tools,
     registered_tool_names,
@@ -86,9 +88,15 @@ def create_app(settings: GatewaySettings) -> FastAPI:
             settings.oauth_authorization_code_per_client_limit
         ),
     )
-    mcp = FastMCP(
+    mcp = WorkspaceMCP(
         "simdorei-local-project",
-        instructions=MCP_INSTRUCTIONS,
+        instructions=(
+            "If your tools include workspace_projects, list your projects and call workspace_open "
+            "before working in one. The following instructions apply only to the legacy ChatGPT tool list. "
+            + MCP_INSTRUCTIONS
+            if settings.workspace_access is not None and settings.workspace_access.enabled
+            else MCP_INSTRUCTIONS
+        ),
         auth_server_provider=oauth_provider,
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(str(settings.public_base_url)),
@@ -116,6 +124,10 @@ def create_app(settings: GatewaySettings) -> FastAPI:
     )
     register_tools(mcp, broker, resource_url=resource_url)
     _ = require_complete_tool_inventory(registered_tool_names(mcp))
+    if settings.workspace_access is not None:
+        workspace = FastMCP("project-workspace")
+        register_workspace_tools(workspace, broker, settings.workspace_access)
+        mcp.configure_workspaces(settings.workspace_access, workspace)
     mcp_app = mcp.streamable_http_app()
     mcp_app.add_exception_handler(TokenCapacityError, _token_capacity_error_response)
 

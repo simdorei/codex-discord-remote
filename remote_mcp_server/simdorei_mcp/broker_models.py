@@ -51,6 +51,7 @@ class SessionRoute:
     computer_session_id: str
     computer_session_generation: int
     lease: RenewableExpiry
+    workspace: bool = False
 
     @property
     def expires_at(self) -> datetime:

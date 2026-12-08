@@ -1,0 +1,7 @@
+--- a/app/server.py
++++ b/app/server.py
+@@ -447,3 +447,3 @@
+     for tool in payload.get("tools", []):
+-        if tool.get("type") != "namespace" or tool.get("name") not in ("mcp__exa", "mcp__wehago_pc"):
++        if tool.get("type") != "namespace" or tool.get("name") not in ("mcp__exa", "mcp__wehago_pc", "mcp__vps_workspace"):
+             tools.append(tool)

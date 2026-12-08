@@ -3,6 +3,8 @@
 This optional path lets a ChatGPT conversation inspect or update the project
 belonging to the Codex thread that issued `!pro`.
 
+For AGY and local Qwen workspaces sharing this gateway, see the [multi-client setup and verification guide](workspace-mcp.md).
+
 ## Connection model
 
 The local bot opens an outbound encrypted WebSocket to the hosted gateway:
