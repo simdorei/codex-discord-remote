@@ -784,10 +784,13 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
             if route.workspace:
                 outcome_unknown_requested = True
                 if should_send and not send_completed:
-                    await self._retire_sender_after_send_timeout(
-                        route.device_id,
-                        sender,
-                    )
+                    with anyio.CancelScope(shield=True):
+                        async with anyio.create_task_group() as retirement_group:
+                            retirement_group.start_soon(
+                                self._retire_sender_after_send_timeout,
+                                route.device_id,
+                                sender,
+                            )
             else:
                 if should_send and not send_completed:
                     await self._retire_sender_after_send_timeout(

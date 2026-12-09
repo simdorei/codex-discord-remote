@@ -16,6 +16,9 @@ from remote_mcp_server.simdorei_mcp.broker_errors import (
 )
 from remote_mcp_server.simdorei_mcp.workspace_leases import WorkLeases, WorkLeaseError
 from remote_mcp_server.simdorei_mcp.workspace_tools import ToolError, checked
+from starlette.websockets import WebSocket
+
+from remote_mcp_server.simdorei_mcp.bridge_sender import WebSocketBridgeSender
 from simdorei_mcp_common.messages import (
     DeviceId,
     ProjectSessionCommand,
@@ -509,5 +512,82 @@ def test_p8_known_result_then_cancel_cleanup() -> None:
             assert h.broker.pending_call_count == 0
             assert h.broker.session_route_count == 0
             assert len(h.sender.commands) == 1
+
+    anyio.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "cancel_phase",
+    ["none", "retirement_lock", "bounded_close"],
+)
+def test_p9_timed_out_transport_retires_during_caller_cancellation(
+    cancel_phase: str,
+) -> None:
+    async def scenario() -> None:
+        with anyio.fail_after(3):
+            h = Harness()
+            await h.open()
+            h.broker._request_timeout_seconds = 0.03
+            broker = h.broker
+            device = h.device
+            sender = h.sender
+            close_attempts = 0
+            scheduled = False
+
+            def cancel_caller() -> None:
+                caller.cancel()
+
+            def schedule_once(phase: str) -> None:
+                nonlocal scheduled
+                if phase == cancel_phase and not scheduled:
+                    scheduled = True
+                    asyncio.get_running_loop().call_soon(cancel_caller)
+
+            async def blocked_send(command):
+                sender.commands.append(command)
+                try:
+                    await anyio.sleep_forever()
+                finally:
+                    schedule_once("retirement_lock")
+
+            async def receive():
+                return {"type": "websocket.connect"}
+
+            async def send_asgi(message) -> None:
+                if message["type"] == "websocket.close":
+                    schedule_once("bounded_close")
+                    await anyio.lowlevel.checkpoint()
+                    sender.closed.set()
+
+            socket = WebSocket({"type": "websocket"}, receive, send_asgi)
+            await socket.accept()
+            transport = WebSocketBridgeSender(socket)
+
+            async def transport_close() -> None:
+                nonlocal close_attempts
+                close_attempts += 1
+                await transport.close()
+
+            sender.send = blocked_send
+            sender.close = transport_close
+            caller = asyncio.create_task(h.dispatch())
+            if cancel_phase == "none":
+                with pytest.raises(BridgeOutcomeUnknownError):
+                    await caller
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await caller
+            await anyio.wait_all_tasks_blocked()
+            assert await broker.is_device_connected(device) is False
+            assert close_attempts == 1
+            assert sender.closed.is_set()
+            assert broker.session_route_count == 0
+            assert broker.pending_call_count == 0
+            assert len(sender.commands) == 1
+            assert caller.done()
+            assert not any(
+                task.done() is False and task is not asyncio.current_task()
+                for task in asyncio.all_tasks()
+            )
 
     anyio.run(scenario)
