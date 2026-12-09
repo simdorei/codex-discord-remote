@@ -7,6 +7,7 @@ from typing import assert_never, final
 
 from remote_mcp_server.simdorei_mcp.broker_errors import (
     ActiveBindingMissingError,
+    BridgeOutcomeUnknownError,
     BridgeUnavailableError,
     SessionProjectConflictError,
 )
@@ -98,5 +99,17 @@ class BrokerRouteRegistry:  # MUTABLE_OK: caller serializes access with broker l
     def cancel(self, route: SessionRoute, failure: RouteFailure) -> None:
         for pending in self._pending.values():
             if pending.computer_session_id == route.computer_session_id:
-                pending.failure = failure
-                pending.event.set()
+                if pending.workspace and pending.device_id == route.device_id:
+                    if pending.result is not None or pending.failure is not None:
+                        continue
+                    if pending.send_attempted:
+                        pending.failure = BridgeOutcomeUnknownError(
+                            "Workspace operation outcome is unconfirmed."
+                        )
+                        pending.event.set()
+                    else:
+                        pending.failure = failure
+                        pending.event.set()
+                elif not pending.workspace:
+                    pending.failure = failure
+                    pending.event.set()

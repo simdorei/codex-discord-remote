@@ -112,7 +112,9 @@ class WorkLeases:
             raise WorkLeaseError("Work lease unavailable.")
         return self._refresh(lease, now)
 
-    def current(self, principal: str, conversation: str) -> WorkLease:
+    def current(
+        self, principal: str, conversation: str, *, refresh: bool = True
+    ) -> WorkLease:
         if not isinstance(principal, str) or not principal.strip():
             raise WorkLeaseError("Work lease unavailable.")
         if not isinstance(conversation, str) or not conversation.strip():
@@ -122,7 +124,9 @@ class WorkLeases:
         self._prune(now)
         for lease in self._leases.values():
             if lease.principal == principal and lease.conversation == conversation:
-                return self._refresh(lease, now)
+                if refresh:
+                    return self._refresh(lease, now)
+                return lease
         raise WorkLeaseError("Work lease unavailable.")
 
     def live(self, handle: str) -> bool:

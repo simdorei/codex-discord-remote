@@ -15,6 +15,7 @@ from remote_mcp_server.simdorei_mcp.broker import BindingBroker
 from remote_mcp_server.simdorei_mcp.broker_errors import (
     ActiveBindingMissingError,
     BindingCodeError,
+    BridgeOutcomeUnknownError,
     BridgeTimeoutError,
     BridgeUnavailableError,
     BrokerError,
@@ -87,6 +88,11 @@ async def checked[T](call: Awaitable[T]) -> T:
         return await call
     except SessionProjectConflictError:
         raise ToolError("Project is busy.") from None
+    except BridgeOutcomeUnknownError:
+        raise ToolError(
+            "The PC may have completed this operation, but its outcome is "
+            "unconfirmed. Check the result before retrying a change."
+        ) from None
     except BridgeTimeoutError:
         raise ToolError(
             "PC bridge timed out. Check the result before retrying a change."

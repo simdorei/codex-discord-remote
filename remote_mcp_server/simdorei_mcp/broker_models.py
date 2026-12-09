@@ -84,7 +84,9 @@ class PendingCall:
         "failure",
         "fingerprint",
         "result",
+        "send_attempted",
         "waiter_count",
+        "workspace",
     )
 
     def __init__(
@@ -96,6 +98,8 @@ class PendingCall:
         result: BridgeResult | None = None,
         device_id: DeviceId | None = None,
         failure: BrokerError | None = None,
+        workspace: bool = False,
+        send_attempted: bool = False,
     ) -> None:
         self.event = event
         self.computer_session_id = computer_session_id
@@ -104,3 +108,5 @@ class PendingCall:
         self.device_id = device_id
         self.failure = failure
         self.waiter_count = 1
+        self.workspace = workspace
+        self.send_attempted = send_attempted

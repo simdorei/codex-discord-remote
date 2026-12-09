@@ -14,6 +14,7 @@ import anyio
 from remote_mcp_server.simdorei_mcp.broker_errors import (
     ActiveBindingMissingError,
     BindingCodeError,
+    BridgeOutcomeUnknownError,
     BridgeProtocolError,
     BridgeTimeoutError,
     BridgeUnavailableError,
@@ -440,10 +441,19 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
     async def close_workspace(self, principal: str, conversation: str) -> None:
         async with self._selection_lock, self._lock:
             self._prune_expired_locked(self._now())
-            lease = self._workspaces.current(principal, conversation)
+            lease = self._workspaces.current(principal, conversation, refresh=False)
             route = self._sessions.get(lease.handle)
             if route is None or not route.workspace or route.subject != principal:
                 raise WorkLeaseError("Workspace selection is unavailable.")
+            for pending in self._pending.values():
+                if (
+                    pending.workspace
+                    and pending.device_id == route.device_id
+                    and pending.computer_session_id == route.computer_session_id
+                    and pending.result is None
+                    and pending.failure is None
+                ):
+                    raise SessionProjectConflictError("Project is busy.")
             self._routes.remove(route)
 
     async def _select_project(
@@ -617,6 +627,8 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                 or pending.failure is not None
             ):
                 return
+            if pending.workspace and pending.result is not None:
+                return
             pending.result = result
             pending.event.set()
 
@@ -723,6 +735,8 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
         fingerprint = command_fingerprint(command)
         should_send = False
         async with self._lock:
+            if route.workspace:
+                self._prune_expired_locked(self._now())
             if self._sessions.get(route.session) is not route:
                 raise ActiveBindingMissingError(
                     "ChatGPT session has no active project selection"
@@ -736,9 +750,12 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                     device_id=route.device_id,
                     computer_session_id=route.computer_session_id,
                     fingerprint=fingerprint,
+                    workspace=route.workspace,
                 )
                 self._pending[command.request_id] = pending
                 should_send = True
+                if route.workspace:
+                    pending.send_attempted = True
             elif (
                 pending.device_id != route.device_id
                 or pending.computer_session_id != route.computer_session_id
@@ -762,13 +779,48 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                     send_completed = True
                 await pending.event.wait()
         except TimeoutError as exc:
-            if should_send and not send_completed:
-                await self._retire_sender_after_send_timeout(
-                    route.device_id,
-                    sender,
-                )
-                raise BridgeTimeoutError("local bridge send timed out") from exc
-            raise BridgeTimeoutError("local bridge response timed out") from exc
+            if route.workspace:
+                with anyio.CancelScope(shield=True):
+                    async with self._lock:
+                        if pending.result is None and pending.failure is None:
+                            pending.failure = BridgeOutcomeUnknownError(
+                                "Workspace operation outcome is unconfirmed."
+                            )
+                            pending.event.set()
+                if should_send and not send_completed:
+                    await self._retire_sender_after_send_timeout(
+                        route.device_id,
+                        sender,
+                    )
+            else:
+                if should_send and not send_completed:
+                    await self._retire_sender_after_send_timeout(
+                        route.device_id,
+                        sender,
+                    )
+                    raise BridgeTimeoutError("local bridge send timed out") from exc
+                raise BridgeTimeoutError("local bridge response timed out") from exc
+        except Exception:
+            if route.workspace:
+                with anyio.CancelScope(shield=True):
+                    async with self._lock:
+                        if pending.result is None and pending.failure is None:
+                            pending.failure = BridgeOutcomeUnknownError(
+                                "Workspace operation outcome is unconfirmed."
+                            )
+                            pending.event.set()
+            else:
+                raise
+        except anyio.get_cancelled_exc_class():
+            if route.workspace and should_send and not send_completed:
+                with anyio.CancelScope(shield=True):
+                    async with self._lock:
+                        if pending.result is None and pending.failure is None:
+                            pending.failure = BridgeOutcomeUnknownError(
+                                "Workspace operation outcome is unconfirmed."
+                            )
+                            pending.event.set()
+            raise
         finally:
             with anyio.CancelScope(shield=True):
                 async with self._lock:
