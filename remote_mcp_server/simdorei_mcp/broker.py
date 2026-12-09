@@ -772,6 +772,8 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
             max(0.001, remaining_seconds),
         )
         send_completed = not should_send
+        outcome_unknown_requested = False
+        remembered_cancellation = None
         try:
             with anyio.fail_after(timeout_seconds):
                 if should_send:
@@ -780,13 +782,7 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                 await pending.event.wait()
         except TimeoutError as exc:
             if route.workspace:
-                with anyio.CancelScope(shield=True):
-                    async with self._lock:
-                        if pending.result is None and pending.failure is None:
-                            pending.failure = BridgeOutcomeUnknownError(
-                                "Workspace operation outcome is unconfirmed."
-                            )
-                            pending.event.set()
+                outcome_unknown_requested = True
                 if should_send and not send_completed:
                     await self._retire_sender_after_send_timeout(
                         route.device_id,
@@ -802,34 +798,44 @@ class BindingBroker(BrokerRequestsMixin):  # MUTABLE_OK: synchronized routing st
                 raise BridgeTimeoutError("local bridge response timed out") from exc
         except Exception:
             if route.workspace:
-                with anyio.CancelScope(shield=True):
-                    async with self._lock:
-                        if pending.result is None and pending.failure is None:
-                            pending.failure = BridgeOutcomeUnknownError(
-                                "Workspace operation outcome is unconfirmed."
-                            )
-                            pending.event.set()
+                outcome_unknown_requested = True
             else:
                 raise
         except anyio.get_cancelled_exc_class():
             if route.workspace and should_send and not send_completed:
-                with anyio.CancelScope(shield=True):
-                    async with self._lock:
-                        if pending.result is None and pending.failure is None:
-                            pending.failure = BridgeOutcomeUnknownError(
-                                "Workspace operation outcome is unconfirmed."
-                            )
-                            pending.event.set()
+                outcome_unknown_requested = True
             raise
         finally:
             with anyio.CancelScope(shield=True):
-                async with self._lock:
-                    pending.waiter_count -= 1
-                    if (
-                        pending.waiter_count == 0
-                        and self._pending.get(command.request_id) is pending
-                    ):
-                        _ = self._pending.pop(command.request_id, None)
+                while True:
+                    try:
+                        async with self._lock:
+                            if outcome_unknown_requested and route.workspace:
+                                if (
+                                    pending.result is None
+                                    and pending.failure is None
+                                ):
+                                    pending.failure = BridgeOutcomeUnknownError(
+                                        "Workspace operation outcome is unconfirmed."
+                                    )
+                                    pending.event.set()
+                            pending.waiter_count -= 1
+                            if (
+                                pending.waiter_count == 0
+                                and self._pending.get(command.request_id) is pending
+                            ):
+                                _ = self._pending.pop(command.request_id, None)
+                        break
+                    except anyio.get_cancelled_exc_class() as exc:
+                        if not route.workspace:
+                            raise
+                        if remembered_cancellation is None:
+                            remembered_cancellation = exc
+                        if should_send and not send_completed:
+                            outcome_unknown_requested = True
+                        continue
+            if remembered_cancellation is not None:
+                raise remembered_cancellation
         if pending.failure is not None:
             raise pending.failure
         if pending.result is None:

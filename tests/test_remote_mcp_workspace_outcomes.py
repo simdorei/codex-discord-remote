@@ -446,3 +446,68 @@ def test_gateway_unicode_wire_boundary(field: str) -> None:
     base[field] = "項" * 201
     with pytest.raises(ValidationError):
         ProjectUpsert(**base)
+
+
+def test_p8_failed_send_with_surviving_duplicate() -> None:
+    async def scenario() -> None:
+        with anyio.fail_after(3):
+            h = Harness()
+            await h.open()
+
+            async def failing_send(command):
+                h.sender.commands.append(command)
+                h.sender.started.set()
+                await h.sender.release.wait()
+                loop = asyncio.get_running_loop()
+                loop.call_soon(asyncio.current_task().cancel)
+                raise RuntimeError("synthetic transport failure")
+
+            h.sender.send = failing_send
+            first = asyncio.create_task(h.dispatch())
+            await h.sender.started.wait()
+            second = asyncio.create_task(h.dispatch())
+            await anyio.wait_all_tasks_blocked()
+            pending = h.broker._pending[h.command.request_id]
+            assert pending.waiter_count == 2
+            h.sender.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            await anyio.wait_all_tasks_blocked()
+            assert second.done()
+            assert pending.event.is_set()
+            assert isinstance(pending.failure, BridgeOutcomeUnknownError)
+            await h.ack()
+            with pytest.raises(BridgeOutcomeUnknownError):
+                await second
+            await h.close()
+            assert h.broker.pending_call_count == 0
+            assert len(h.sender.commands) == 1
+
+    anyio.run(scenario)
+
+
+def test_p8_known_result_then_cancel_cleanup() -> None:
+    async def scenario() -> None:
+        with anyio.fail_after(3):
+            h = Harness()
+            await h.open()
+
+            async def successful_send(command):
+                h.sender.commands.append(command)
+                await h.ack()
+                task = asyncio.current_task()
+                loop = asyncio.get_running_loop()
+                loop.call_soon(loop.call_soon, task.cancel)
+
+            h.sender.send = successful_send
+            caller = asyncio.create_task(h.dispatch())
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+            await anyio.wait_all_tasks_blocked()
+            assert h.broker.pending_call_count == 0
+            await h.close()
+            assert h.broker.pending_call_count == 0
+            assert h.broker.session_route_count == 0
+            assert len(h.sender.commands) == 1
+
+    anyio.run(scenario)
