@@ -49,6 +49,7 @@ def _settings() -> GatewaySettings:
             },
             "public_base_url": "https://simdorei.duckdns.org",
             "owner_token": "owner-secret-12345678901234567890",
+            "oauth_database_path": ":memory:",
         }
     )
 
