@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import sys
-
-import pytest
+import tempfile
+import venv
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,25 @@ WINDOWS_ONLY = {
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--isolated"]:
+        # The gateway and desktop have independent dependency locks. Never
+        # overlay one on the other: CI must exercise the deployed gateway lock.
+        with tempfile.TemporaryDirectory(prefix="cdr-mcp-contracts-") as directory:
+            environment = Path(directory)
+            venv.EnvBuilder(with_pip=True).create(environment)
+            python = environment / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            subprocess.run(
+                [str(python), "-m", "pip", "install", "--require-hashes", "-r",
+                 str(ROOT / "remote_mcp_server" / "requirements-test.txt")],
+                cwd=ROOT, check=True,
+            )
+            return subprocess.call(
+                [str(python), "-m", "tests.remote_mcp_contract_suite"], cwd=ROOT
+            )
+    if sys.argv[1:]:
+        raise SystemExit("Usage: python -m tests.remote_mcp_contract_suite [--isolated]")
+    import pytest
+
     modules = sorted((ROOT / "tests").glob("test_remote_mcp*.py"))
     if sys.platform != "win32":
         # These two modules import Win32-only computer-platform fixtures during
