@@ -16,6 +16,10 @@ jobs:
           python-version: "3.12"
       - name: Install hash-locked dependencies
         run: python -m pip install --require-hashes -r requirements.txt
+      - name: Install hash-locked MCP test dependencies
+        run: python -m pip install --require-hashes -r remote_mcp_server/requirements-test.txt
+      - name: Verify MCP gateway contracts
+        run: python -m tests.remote_mcp_contract_suite
       - name: Verify packaged plugin cachebuster
         if: >-
           github.event_name == 'pull_request' ||
