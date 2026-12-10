@@ -33,6 +33,9 @@ class ProjectSelectionOutput(ProtocolModel):
     project_name: str
     thread_id: str
     expires_at: datetime
+    selection_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ProjectInfoOutput(ProtocolModel):

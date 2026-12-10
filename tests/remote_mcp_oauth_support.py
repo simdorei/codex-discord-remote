@@ -55,15 +55,16 @@ def authorize_grant(
     scopes: tuple[str, ...] | None = DEFAULT_OAUTH_SCOPES,
     *,
     resource: str = PRODUCTION_CONNECTOR_RESOURCE,
+    redirect_uri: str = "https://chatgpt.com/connector/oauth/test",
+    client_name: str = "ChatGPT integration test",
 ) -> OAuthGrant:
-    redirect_uri = "https://chatgpt.com/connector/oauth/test"
     scope_text = " ".join(scopes) if scopes is not None else None
     registration: dict[str, str | list[str]] = {
         "redirect_uris": [redirect_uri],
         "token_endpoint_auth_method": "client_secret_post",
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "client_name": "ChatGPT integration test",
+        "client_name": client_name,
     }
     if scope_text is not None:
         registration["scope"] = scope_text

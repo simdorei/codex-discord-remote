@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from simdorei_mcp_common.messages import DeviceId
 
@@ -27,3 +27,6 @@ class DeviceSelectionOutput(BaseModel):
     device_id: DeviceId
     working_directory: str
     expires_at: datetime
+    selection_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )

@@ -18,6 +18,7 @@ from remote_mcp_server.simdorei_mcp.tool_context import (
     WRITE_AUTH_META,
     ToolContext,
     tool_identity,
+    tool_principal,
     tool_request_id,
 )
 from simdorei_mcp_common.connector_contract import (
@@ -51,7 +52,7 @@ def register_tools(
         ctx: ToolContext,
     ) -> CapabilityInventoryOutput:
         """Compare the release manifest with tools registered by this server."""
-        _ = tool_identity(ctx, READ_SCOPE)
+        _ = tool_principal(READ_SCOPE)
         return build_capability_inventory(registered_tool_names(mcp))
 
     @mcp.tool(
@@ -65,7 +66,7 @@ def register_tools(
         connector_resource: str,
         ctx: ToolContext,
     ) -> ProjectSelectionOutput:
-        """Select the active Codex project registered for this ChatGPT conversation."""
+        """Select a project; clients without conversation metadata get a selection_id."""
         if (
             resource_url != PRODUCTION_CONNECTOR_RESOURCE
             or connector_resource != PRODUCTION_CONNECTOR_RESOURCE
@@ -74,13 +75,14 @@ def register_tools(
                 "OAuth connector mismatch: select "
                 + f"{PRODUCTION_CONNECTOR_NAME!r} and retry !pro."
             )
-        identity = tool_identity(ctx, READ_SCOPE)
+        identity = tool_identity(ctx, READ_SCOPE, create_selection=True)
         try:
-            return await broker.select(
+            output = await broker.select(
                 identity.session,
                 identity.subject,
                 project_scope,
             )
+            return output.model_copy(update={"selection_id": identity.selection_id})
         except BrokerError as exc:
             raise ToolError(str(exc)) from exc
 
