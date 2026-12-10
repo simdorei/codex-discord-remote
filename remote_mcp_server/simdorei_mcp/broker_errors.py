@@ -39,3 +39,7 @@ class RemoteOperationError(BrokerError):
 
 class BridgeProtocolError(BrokerError):
     """Raised when the local bridge returns the wrong result variant."""
+
+
+class BridgeOutcomeUnknownError(BrokerError):
+    """Raised when a workspace operation outcome cannot be confirmed."""

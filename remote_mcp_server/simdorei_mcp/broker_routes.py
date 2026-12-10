@@ -1,11 +1,13 @@
 # pyright: reportUnnecessaryComparison=false
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import assert_never, final
 
 from remote_mcp_server.simdorei_mcp.broker_errors import (
     ActiveBindingMissingError,
+    BridgeOutcomeUnknownError,
     BridgeUnavailableError,
     SessionProjectConflictError,
 )
@@ -29,10 +31,12 @@ class BrokerRouteRegistry:  # MUTABLE_OK: caller serializes access with broker l
         sessions: dict[str, SessionRoute],
         thread_sessions: dict[tuple[DeviceId, str], str],
         pending: dict[RequestId, PendingCall],
+        discard_workspace: Callable[[str], None],
     ) -> None:
         self._sessions = sessions
         self._thread_sessions = thread_sessions
         self._pending = pending
+        self._discard_workspace = discard_workspace
 
     def require_compatible(self, route: SessionRoute, *, now: datetime) -> None:
         current = self._sessions.get(route.session)
@@ -81,6 +85,8 @@ class BrokerRouteRegistry:  # MUTABLE_OK: caller serializes access with broker l
     ) -> None:
         if self._sessions.get(route.session) is route:
             del self._sessions[route.session]
+            if route.workspace:
+                self._discard_workspace(route.session)
         key = (route.device_id, route.thread_id)
         if self._thread_sessions.get(key) == route.session:
             del self._thread_sessions[key]
@@ -93,5 +99,17 @@ class BrokerRouteRegistry:  # MUTABLE_OK: caller serializes access with broker l
     def cancel(self, route: SessionRoute, failure: RouteFailure) -> None:
         for pending in self._pending.values():
             if pending.computer_session_id == route.computer_session_id:
-                pending.failure = failure
-                pending.event.set()
+                if pending.workspace and pending.device_id == route.device_id:
+                    if pending.result is not None or pending.failure is not None:
+                        continue
+                    if pending.send_attempted:
+                        pending.failure = BridgeOutcomeUnknownError(
+                            "Workspace operation outcome is unconfirmed."
+                        )
+                        pending.event.set()
+                    else:
+                        pending.failure = failure
+                        pending.event.set()
+                elif not pending.workspace:
+                    pending.failure = failure
+                    pending.event.set()
