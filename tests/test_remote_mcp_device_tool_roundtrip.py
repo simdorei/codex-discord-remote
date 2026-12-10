@@ -167,12 +167,15 @@ def test_select_device_binds_the_chat_without_a_project_scope() -> None:
     assert result["isError"] is False
     assert result["structuredContent"]["device_id"] == "device-a"
     assert result["structuredContent"]["working_directory"] == "D:/ERP"
+    assert "selection_id" not in result["structuredContent"]
     assert changed_response.status_code == 200, changed_response.text
     changed_result = changed_response.json()["result"]
     assert changed_result["isError"] is False
     assert changed_result["structuredContent"]["working_directory"] == "C:/Downloads"
+    assert "selection_id" not in changed_result["structuredContent"]
     assert info_response.status_code == 200, info_response.text
     info_result = info_response.json()["result"]
     assert info_result["isError"] is False
     assert info_result["structuredContent"]["device_id"] == "device-a"
     assert info_result["structuredContent"]["working_directory"] == "C:/Downloads"
+    assert "selection_id" not in info_result["structuredContent"]

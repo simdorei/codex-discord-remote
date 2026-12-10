@@ -2,6 +2,15 @@ from typing import Final
 
 
 MCP_INSTRUCTIONS: Final = (
+    "Clients without conversation metadata can use all tools through ordinary MCP "
+    "arguments: list_devices and capability_inventory need no selection. Call "
+    "select_device (or select_project) without selection_id to start, then save its "
+    "returned selection_id and pass it to subsequent tools in the same conversation. "
+    "Do not share that ID between conversations or omit it after selection. No "
+    "vendor-specific metadata or custom HTTP header is required. If the selection "
+    "expires or is replaced, select again explicitly; never blindly replay a change. "
+    "Clients providing openai/session can keep their existing calls unchanged and "
+    "must omit selection_id. In ChatGPT: "
     "Use this connector directly in normal Chat with Pro reasoning; do not switch "
     "to Work. For Codex tickets, call `list_devices`, then call `select_device` once "
     "with the supplied device ID and absolute project folder. This PC mode is the "

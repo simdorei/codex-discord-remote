@@ -114,7 +114,7 @@ def _approval_form(
     )
     return f"""
     <main>
-      <h1>Connect ChatGPT to your local project</h1>
+      <h1>Connect this app to your local project</h1>
       <p>Enter the private owner token stored for this MCP server.</p>
       <p>This connection requests these permissions:</p>
       <ul>{permissions}</ul>

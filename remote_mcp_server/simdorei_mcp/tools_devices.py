@@ -12,6 +12,7 @@ from remote_mcp_server.simdorei_mcp.tool_context import (
     SELECT_ANNOTATIONS,
     ToolContext,
     tool_identity,
+    tool_principal,
 )
 from simdorei_mcp_common.connector_contract import (
     PRODUCTION_CONNECTOR_NAME,
@@ -40,7 +41,7 @@ def register_device_tools(
         ctx: ToolContext,
     ) -> DeviceListOutput:
         """List the VPS bridge devices currently available to this account."""
-        _ = tool_identity(ctx, READ_SCOPE)
+        _ = tool_principal(READ_SCOPE)
         return await broker.list_devices()
 
     @mcp.tool(
@@ -55,7 +56,7 @@ def register_device_tools(
         connector_resource: str,
         ctx: ToolContext,
     ) -> DeviceSelectionOutput:
-        """Bind this ChatGPT conversation to one connected PC and folder."""
+        """Select a PC and folder; metadata-free clients get a selection_id to reuse."""
         if (
             resource_url != PRODUCTION_CONNECTOR_RESOURCE
             or connector_resource != PRODUCTION_CONNECTOR_RESOURCE
@@ -64,14 +65,15 @@ def register_device_tools(
                 "OAuth connector mismatch: select "
                 + f"{PRODUCTION_CONNECTOR_NAME!r} and retry."
             )
-        identity = tool_identity(ctx, READ_SCOPE)
+        identity = tool_identity(ctx, READ_SCOPE, create_selection=True)
         try:
-            return await broker.select_device(
+            output = await broker.select_device(
                 identity.session,
                 identity.subject,
                 device_id,
                 working_directory=working_directory,
             )
+            return output.model_copy(update={"selection_id": identity.selection_id})
         except BrokerError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -88,11 +90,12 @@ def register_device_tools(
         """Change the folder used by this conversation's selected PC."""
         identity = tool_identity(ctx, READ_SCOPE)
         try:
-            return await broker.set_working_directory(
+            output = await broker.set_working_directory(
                 identity.session,
                 identity.subject,
                 working_directory,
             )
+            return output.model_copy(update={"selection_id": identity.selection_id})
         except BrokerError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -108,7 +111,8 @@ def register_device_tools(
         """Show the PC and working folder selected by this conversation."""
         identity = tool_identity(ctx, READ_SCOPE)
         try:
-            return await broker.device_info(identity.session, identity.subject)
+            output = await broker.device_info(identity.session, identity.subject)
+            return output.model_copy(update={"selection_id": identity.selection_id})
         except BrokerError as exc:
             raise ToolError(str(exc)) from exc
 

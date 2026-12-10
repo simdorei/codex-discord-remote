@@ -22,6 +22,7 @@ from remote_mcp_server.simdorei_mcp.oauth_scopes import (
     TERMINAL_INTERACT_REQUIRED_SCOPES,
     WRITE_SCOPE,
 )
+from remote_mcp_server.simdorei_mcp.tool_selection import current_selection_id
 from simdorei_mcp_common.operation_base import OperationOutput
 from simdorei_mcp_common.operation_requests import ProjectOperation
 from simdorei_mcp_common.messages import RequestId
@@ -120,6 +121,7 @@ class OpenAiToolSession(BaseModel):
 class ToolIdentity:
     session: str
     subject: str
+    selection_id: str | None = None
 
 
 class ToolIdentityRequestContext(Protocol):
@@ -140,21 +142,40 @@ class ToolRequestIdentityContext(ToolIdentityContext, Protocol):
 def tool_identity(
     ctx: ToolIdentityContext,
     required_scope: str | tuple[str, ...],
+    *,
+    create_selection: bool = False,
 ) -> ToolIdentity:
+    principal = tool_principal(required_scope)
     meta = ctx.request_context.meta
-    if meta is None:
-        raise ToolError("ChatGPT did not provide conversation identity metadata.")
-    try:
-        session = OpenAiToolSession.model_validate_json(
-            meta.model_dump_json(by_alias=True)
-        )
-    except ValidationError as exc:
-        raise ToolError(
-            "ChatGPT did not provide conversation session metadata."
-        ) from exc
+    metadata = meta.model_dump(by_alias=True) if meta is not None else {}
+    selection = current_selection_id()
+    if "openai/session" in metadata:
+        if selection is not None:
+            raise ToolError("Use conversation metadata or selection_id, not both.")
+        try:
+            session = OpenAiToolSession.model_validate(metadata)
+        except ValidationError as exc:
+            raise ToolError("Invalid conversation session metadata.") from exc
+        return ToolIdentity(session=session.session, subject=principal)
+    if selection is None:
+        if not create_selection:
+            raise ToolError(
+                "Select a PC or project first, then pass its returned selection_id."
+            )
+        selection = uuid4().hex
+    # A handle identifies a selection, never an authorization grant. Namespace it
+    # by the authenticated user AND OAuth client; token refresh keeps it stable.
+    return ToolIdentity(
+        session=f"mcp-selection:{principal}:{selection}",
+        subject=principal,
+        selection_id=selection,
+    )
+
+
+def tool_principal(required_scope: str | tuple[str, ...]) -> str:
     access_token = get_access_token()
     if access_token is None or access_token.subject is None:
-        raise ToolError("ChatGPT OAuth identity is unavailable.")
+        raise ToolError("OAuth identity is unavailable.")
     required_scopes = (
         (required_scope,) if isinstance(required_scope, str) else required_scope
     )
@@ -166,8 +187,7 @@ def tool_identity(
     principal_source = (
         f"{len(access_token.subject)}:{access_token.subject}{access_token.client_id}"
     )
-    principal = hashlib.sha256(principal_source.encode("utf-8")).hexdigest()
-    return ToolIdentity(session=session.session, subject=principal)
+    return hashlib.sha256(principal_source.encode("utf-8")).hexdigest()
 
 
 def tool_request_id(

@@ -19,6 +19,10 @@ from pydantic import (
 )
 
 from remote_mcp_server.simdorei_mcp.oauth_scopes import READ_SCOPE, WRITE_SCOPE
+from remote_mcp_server.simdorei_mcp.tool_selection import (
+    selection_arguments,
+    with_selection_argument,
+)
 from simdorei_mcp_common.messages import DeviceId
 
 _ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
@@ -115,7 +119,7 @@ class WorkspaceMCP(FastMCP):
         token = get_access_token()
         surface = self._surface(token)
         if surface is self:
-            return await super().list_tools()
+            return [with_selection_argument(tool) for tool in await super().list_tools()]
         if surface is None or token is None:
             return []
         return [
@@ -130,7 +134,8 @@ class WorkspaceMCP(FastMCP):
         token = get_access_token()
         surface = self._surface(token)
         if surface is self:
-            return await super().call_tool(name, arguments)
+            with selection_arguments(arguments) as tool_arguments:
+                return await super().call_tool(name, tool_arguments)
         if surface is None or token is None or not self._permitted(name, token):
             raise ToolError("Tool is unavailable for this OAuth client.")
         try:
